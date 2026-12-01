@@ -1,0 +1,232 @@
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+// -------------------------------------------------------------
+// 1. TRIALS & APPEALS LINEAGE
+// -------------------------------------------------------------
+model Trial {
+  id              String        @id @default(cuid())
+  caseNumber      String        @unique // e.g. "CASE-2026-001"
+  matterName      String        // e.g. "CareerOS Training Module Scoping"
+  coreDilemma     String        // The core strategic dilemma
+  status          String        @default("DRAFT") 
+  // DRAFT | INTAKE | FLOW_DESIGN | ACTIVE | CONCLUDED | APPEALED
+
+  currentStep     Int           @default(1)
+  
+  // Retrial & Appeals Architecture
+  version         Int           @default(1)
+  parentTrialId   String?
+  parentTrial     Trial?        @relation("TrialAppeals", fields: [parentTrialId], references: [id])
+  childTrials     Trial[]       @relation("TrialAppeals")
+  appealReason    String?       // Ground of appeal / amended thesis
+  isLatestRuling  Boolean       @default(true) // For "Latest Ruling Only" docket toggle
+  baselineDossier String?       // Synthesized 00_baseline_evidence.md content
+
+  // Financial & Token Telemetry
+  totalTokens     Int           @default(0)
+  totalCostUsd    Float         @default(0.0)
+  budgetCapUsd    Float         @default(2.00)
+
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  // Relationships
+  evidenceFiles   EvidenceFile[]
+  intakeMessages  IntakeMessage[]
+  stages          TrialStage[]
+  jurorVerdicts   JurorVerdict[]
+  judgeRuling     JudgeRuling?
+  tokenLedger     TokenLedger[]
+  reasoningTraces AgentReasoningTrace[]
+  tasks           WorkerTask[]
+}
+
+// -------------------------------------------------------------
+// 2. EVIDENCE LOCKER (Dual Mode Ingestion)
+// -------------------------------------------------------------
+model EvidenceFile {
+  id            String    @id @default(cuid())
+  trialId       String
+  trial         Trial     @relation(fields: [trialId], references: [id], onDelete: Cascade)
+  
+  fileName      String
+  filePath      String    // Local file path or data/matters/<id>/evidence/
+  fileType      String    // "pdf", "markdown", "text", "json"
+  byteSize      Int
+  summary       String?   // Synthesized excerpt / summary
+  
+  createdAt     DateTime  @default(now())
+}
+
+// -------------------------------------------------------------
+// 3. NOTEBOOKLM-STYLE INTAKE INTERVIEW
+// -------------------------------------------------------------
+model IntakeMessage {
+  id            String    @id @default(cuid())
+  trialId       String
+  trial         Trial     @relation(fields: [trialId], references: [id], onDelete: Cascade)
+
+  sender        String    // "bailiff" | "user"
+  content       String
+  timestamp     DateTime  @default(now())
+}
+
+// -------------------------------------------------------------
+// 4. DYNAMIC STAGE GRAPH (Bailiff Orchestrated)
+// -------------------------------------------------------------
+model TrialStage {
+  id            String    @id @default(cuid())
+  trialId       String
+  trial         Trial     @relation(fields: [trialId], references: [id], onDelete: Cascade)
+
+  stepOrder     Int       // 1, 2, 3...
+  stageKey      String    // "defence_opening", "prosecution_cross", "witness_interview", "jury_deliberation", "judge_ruling"
+  displayName   String    // "The Defence Opening Brief"
+  agentRole     String    // "bailiff" | "defence" | "prosecution" | "witness" | "juror" | "judge"
+  
+  status        String    @default("PENDING") // PENDING | RUNNING | COMPLETED | FAILED
+  outputContent String?   // Markdown output brief
+  description   String?   // Bailiff's rationale for this stage
+  contextSha256 String?   // Cryptographic hash of prompt payload
+  
+  executionMs   Int?
+  startedAt     DateTime?
+  completedAt   DateTime?
+
+  jurorVerdicts JurorVerdict[]
+  judgeRuling   JudgeRuling?
+  tokenLogs     TokenLedger[]
+  reasoningLogs AgentReasoningTrace[]
+}
+
+// -------------------------------------------------------------
+// 5. THE JURY BOX: 12 ISOLATED DOMAIN JURORS
+// -------------------------------------------------------------
+model JurorVerdict {
+  id                String      @id @default(cuid())
+  trialId           String
+  trial             Trial       @relation(fields: [trialId], references: [id], onDelete: Cascade)
+  stageId           String
+  stage             TrialStage  @relation(fields: [stageId], references: [id], onDelete: Cascade)
+
+  jurorIndex        Int         // 1 to 12
+  domainName        String      // "Financial ROI", "Product Strategy", etc.
+  rubricFocus       String      // Core evaluation criteria
+  
+  verdict           String?     // "PROCEED" | "ABANDON"
+  confidenceScore   Float?      // 0.0 to 100.0 (calibrated decision score)
+  reasoningMarkdown String?     // Core rationale
+  keyAssumptions    String?
+  
+  // Cryptographic Air-Gap Guarantee
+  contextSha256     String?     // SHA256 proving zero juror cross-contamination
+  sealed            Boolean     @default(true) // Unsealed upon verdict phase
+
+  createdAt         DateTime    @default(now())
+
+  reasoningTrace    AgentReasoningTrace?
+}
+
+// -------------------------------------------------------------
+// 6. THE BENCH: MAGISTRATE SYNTHESIS & DECREE
+// -------------------------------------------------------------
+model JudgeRuling {
+  id                  String      @id @default(cuid())
+  trialId             String      @unique
+  trial               Trial       @relation(fields: [trialId], references: [id], onDelete: Cascade)
+  stageId             String      @unique
+  stage               TrialStage  @relation(fields: [stageId], references: [id], onDelete: Cascade)
+
+  verdict             String      // "PROCEED" | "ABANDON" | "CONDITIONAL_PROCEED"
+  proceedVotes        Int
+  abandonVotes        Int
+  
+  decreeMarkdown      String      // Comprehensive synthesis
+  bindingConditions   String?     // JSON array of binding covenants
+  
+  createdAt           DateTime    @default(now())
+}
+
+// -------------------------------------------------------------
+// 7. COGNITIVE REASONING & DECISION OBSERVABILITY
+// -------------------------------------------------------------
+model AgentReasoningTrace {
+  id                String        @id @default(cuid())
+  trialId           String
+  stageId           String?
+  jurorVerdictId    String?       @unique
+  agentRole         String        // "defence", "prosecution", "juror_03", "judge"
+  
+  thinkingProcess   String?       // Raw chain-of-thought / extended thinking trace
+  decisiveFactors   String?       // Top decisive factors
+  counterFactual    String?       // "Why alternative was rejected"
+  uncertainties     String?       // Unknowns penalizing confidence
+  evidenceCitations String?       // JSON array of specific baseline citations
+  rawPromptPayload  String?       // Exact quarantined prompt sent to model for audit drill-down
+  modelName         String?       // Model used for this run
+
+  createdAt         DateTime      @default(now())
+
+  trial             Trial         @relation(fields: [trialId], references: [id], onDelete: Cascade)
+  stage             TrialStage?   @relation(fields: [stageId], references: [id], onDelete: SetNull)
+  jurorVerdict      JurorVerdict? @relation(fields: [jurorVerdictId], references: [id], onDelete: Cascade)
+}
+
+// -------------------------------------------------------------
+// 8. STENOGRAPHER & PER-TRIAL TOKEN COST LEDGER
+// -------------------------------------------------------------
+model TokenLedger {
+  id              String      @id @default(cuid())
+  trialId         String
+  trial           Trial       @relation(fields: [trialId], references: [id], onDelete: Cascade)
+  stageId         String?
+  stage           TrialStage? @relation(fields: [stageId], references: [id], onDelete: SetNull)
+
+  agentRole       String      // "defence", "juror_04", etc.
+  modelName       String      // "gemini-2.5-pro", "gemini-decision-1", "claude-5.5"
+  promptTokens    Int
+  completionTokens Int
+  cachedTokens    Int         @default(0)
+  costUsd         Float
+  latencyMs       Int
+  status          String      @default("SUCCESS") // SUCCESS | FALLBACK | ERROR
+  errorMessage    String?
+
+  startedAt       DateTime    @default(now())
+  timestamp       DateTime    @default(now())
+}
+
+// -------------------------------------------------------------
+// 9. WORKER QUEUE & AUTO-RECOVERY
+// -------------------------------------------------------------
+model WorkerTask {
+  id            String    @id @default(cuid())
+  trialId       String
+  trial         Trial     @relation(fields: [trialId], references: [id], onDelete: Cascade)
+
+  taskType      String    // "EXECUTE_STAGE", "EVALUATE_JUROR"
+  payload       String    // JSON config
+  status        String    @default("QUEUED") // QUEUED | ACTIVE | COMPLETED | FAILED
+  retryCount    Int       @default(0)
+  maxRetries    Int       @default(3)
+  lastError     String?
+
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+}
+
+// -------------------------------------------------------------
+// 10. SYSTEM SETTINGS
+// -------------------------------------------------------------
+model SystemSetting {
+  key         String    @id
+  value       String
+  updatedAt   DateTime  @updatedAt
+}
